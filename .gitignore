@@ -1,0 +1,5 @@
+/target/
+/firmware/target/
+*.log
+.DS_Store
+Cargo.lock
