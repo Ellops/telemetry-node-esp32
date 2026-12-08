@@ -1,0 +1,9 @@
+[package]
+name = "node-sim"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Host TCP simulator client for streaming TGW1 binary telemetry frames to telemetry-gateway"
+
+[dependencies]
+tgw1-wire = { path = "../tgw1-wire" }
