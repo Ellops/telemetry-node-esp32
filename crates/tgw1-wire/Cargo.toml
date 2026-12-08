@@ -1,0 +1,8 @@
+[package]
+name = "tgw1-wire"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-allocation #![no_std] binary wire codec and resync stream framer for the TGW1 IoT telemetry protocol"
+
+[dependencies]
