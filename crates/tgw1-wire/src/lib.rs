@@ -484,3 +484,299 @@ impl Frame {
         })
     }
 }
+
+/// Zero-allocation streaming `TGW1` frame decoder for TCP sockets and UART links.
+///
+/// Automatically discards leading noise until the `0x54 0x47` (`"TG"`) magic header, handles
+/// fragmented reads, and preserves coalesced trailing bytes for subsequent frames.
+#[derive(Debug, Clone)]
+pub struct StreamFramer<const N: usize> {
+    buf: [u8; N],
+    len: usize,
+}
+
+impl<const N: usize> Default for StreamFramer<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> StreamFramer<N> {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            buf: [0u8; N],
+            len: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    #[must_use]
+    pub const fn spare_capacity(&self) -> usize {
+        N - self.len
+    }
+
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Appends as many bytes from `data` as fit into the internal buffer, returning how many were copied.
+    pub fn push(&mut self, data: &[u8]) -> usize {
+        let count = data.len().min(self.spare_capacity());
+        if count > 0 {
+            self.buf[self.len..self.len + count].copy_from_slice(&data[..count]);
+            self.len += count;
+        }
+        count
+    }
+
+    /// Appends a single byte into the internal buffer.
+    ///
+    /// # Errors
+    /// Returns [`WireError::BufferTooSmall`] if the buffer is already full.
+    pub fn push_byte(&mut self, byte: u8) -> Result<(), WireError> {
+        if self.len >= N {
+            return Err(WireError::BufferTooSmall {
+                required: self.len + 1,
+                available: N,
+            });
+        }
+        self.buf[self.len] = byte;
+        self.len += 1;
+        Ok(())
+    }
+
+    fn consume(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if count >= self.len {
+            self.len = 0;
+        } else {
+            self.buf.copy_within(count..self.len, 0);
+            self.len -= count;
+        }
+    }
+
+    /// Attempts to decode the next complete frame from the internal buffer.
+    pub fn next_frame(&mut self) -> Option<Result<Frame, WireError>> {
+        if self.len < MAGIC.len() {
+            return None;
+        }
+
+        if let Some(pos) = self.buf[..self.len].windows(2).position(|w| w == MAGIC) {
+            self.consume(pos);
+        } else {
+            let keep_last = usize::from(self.buf[self.len - 1] == MAGIC[0]);
+            if keep_last == 1 {
+                self.buf[0] = MAGIC[0];
+            }
+            self.len = keep_last;
+            return None;
+        }
+
+        if self.len < HEADER_LEN {
+            return None;
+        }
+
+        let version = self.buf[2];
+        if version != PROTOCOL_VERSION {
+            self.consume(MAGIC.len());
+            return Some(Err(WireError::UnsupportedVersion(version)));
+        }
+
+        let payload_len = usize::from(u16::from_be_bytes([self.buf[21], self.buf[22]]));
+        if payload_len > MAX_PAYLOAD_LEN {
+            self.consume(MAGIC.len());
+            return Some(Err(WireError::PayloadTooLarge(payload_len)));
+        }
+
+        let total_len = HEADER_LEN + payload_len + CRC_LEN;
+        if total_len > N {
+            self.consume(MAGIC.len());
+            return Some(Err(WireError::BufferTooSmall {
+                required: total_len,
+                available: N,
+            }));
+        }
+
+        if self.len < total_len {
+            return None;
+        }
+
+        let decoded = Frame::decode_slice(&self.buf[..total_len]);
+        self.consume(total_len);
+        Some(decoded)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_frame() -> Frame {
+        Frame::telemetry(
+            0x3200_0001,
+            1,
+            1_733_580_000_000,
+            FLAG_CALIBRATED,
+            TelemetrySample {
+                temperature_c: 42.5,
+                current_a: 3.25,
+                vibration_g: 0.35,
+                battery_mv: 3720,
+                rssi_dbm: -58,
+            },
+        )
+    }
+
+    #[test]
+    fn crc16_matches_standard_vector() {
+        assert_eq!(crc16_ccitt(b"123456789"), 0x29B1);
+    }
+
+    #[test]
+    fn matches_telemetry_gateway_sample_vector() {
+        let frame = sample_frame();
+        let mut buf = [0u8; TELEMETRY_FRAME_LEN];
+        let written = frame.encode_to_slice(&mut buf).expect("encode sample");
+        assert_eq!(written, 41);
+        assert_eq!(&buf[0..2], b"TG");
+        assert_eq!(buf[2], PROTOCOL_VERSION);
+        assert_eq!(buf[3], MSG_TYPE_TELEMETRY);
+        assert_eq!(&buf[4..8], &0x3200_0001u32.to_be_bytes());
+        assert_eq!(&buf[8..12], &1u32.to_be_bytes());
+        assert_eq!(&buf[12..20], &1_733_580_000_000u64.to_be_bytes());
+        assert_eq!(buf[20], FLAG_CALIBRATED);
+        assert_eq!(&buf[21..23], &16u16.to_be_bytes());
+        assert_eq!(&buf[23..27], &42.5f32.to_be_bytes());
+        assert_eq!(&buf[27..31], &3.25f32.to_be_bytes());
+        assert_eq!(&buf[31..35], &0.35f32.to_be_bytes());
+        assert_eq!(&buf[35..37], &3720u16.to_be_bytes());
+        assert_eq!(&buf[37..39], &(-58i16).to_be_bytes());
+
+        let decoded = Frame::decode_slice(&buf).expect("decode sample");
+        assert_eq!(decoded, frame);
+    }
+
+    #[test]
+    fn round_trip_all_frame_types() {
+        let frames = [
+            sample_frame(),
+            Frame::heartbeat(0x1020_3040, 7, 1_733_580_001_000, 3600),
+            Frame::ack(0x1020_3040, 7, AckStatus::Ok),
+            Frame::nack(0x1020_3040, 8, AckStatus::BadCrc),
+        ];
+
+        for frame in frames {
+            let mut buf = [0u8; 64];
+            let len = frame.encode_to_slice(&mut buf).expect("encode frame");
+            assert_eq!(len, frame.wire_len());
+            let decoded = Frame::decode_slice(&buf[..len]).expect("decode frame");
+            assert_eq!(decoded, frame);
+        }
+    }
+
+    #[test]
+    fn detects_bit_flip_crc_mismatch() {
+        let mut buf = [0u8; TELEMETRY_FRAME_LEN];
+        sample_frame().encode_to_slice(&mut buf).expect("encode");
+        buf[25] ^= 0x01;
+
+        let err = Frame::decode_slice(&buf).expect_err("bit flip must fail CRC");
+        assert!(matches!(err, WireError::CrcMismatch { .. }));
+    }
+
+    #[test]
+    fn rejects_non_finite_floats() {
+        let frame = Frame::telemetry(
+            1,
+            1,
+            0,
+            0,
+            TelemetrySample {
+                temperature_c: f32::NAN,
+                current_a: 1.0,
+                vibration_g: 0.1,
+                battery_mv: 3300,
+                rssi_dbm: -60,
+            },
+        );
+        let mut buf = [0u8; TELEMETRY_FRAME_LEN];
+        let err = frame
+            .encode_to_slice(&mut buf)
+            .expect_err("NaN float must fail");
+        assert_eq!(err, WireError::NonFiniteFloat);
+    }
+
+    #[test]
+    fn stream_framer_resyncs_past_leading_noise() {
+        let frame = sample_frame();
+        let mut encoded = [0u8; TELEMETRY_FRAME_LEN];
+        frame.encode_to_slice(&mut encoded).expect("encode");
+
+        let mut framer = StreamFramer::<128>::new();
+        assert_eq!(framer.push(b"\x00\xffT\x12noise"), 9);
+        assert!(framer.next_frame().is_none());
+        assert_eq!(framer.push(&encoded), TELEMETRY_FRAME_LEN);
+
+        let decoded = framer
+            .next_frame()
+            .expect("frame present")
+            .expect("resync decode");
+        assert_eq!(decoded, frame);
+        assert!(framer.is_empty());
+    }
+
+    #[test]
+    fn stream_framer_handles_byte_by_byte_and_coalesced_frames() {
+        let f1 = sample_frame();
+        let f2 = Frame::ack(0x3200_0001, 1, AckStatus::Ok);
+
+        let mut b1 = [0u8; TELEMETRY_FRAME_LEN];
+        let mut b2 = [0u8; ACK_FRAME_LEN];
+        f1.encode_to_slice(&mut b1).expect("encode f1");
+        f2.encode_to_slice(&mut b2).expect("encode f2");
+
+        let mut framer = StreamFramer::<128>::new();
+        let mut decoded = [None, None];
+        let mut idx = 0usize;
+
+        for &byte in b1.iter().chain(b2.iter()) {
+            framer.push_byte(byte).expect("push byte");
+            if let Some(res) = framer.next_frame() {
+                decoded[idx] = Some(res.expect("incremental decode"));
+                idx += 1;
+            }
+        }
+
+        assert_eq!(idx, 2);
+        assert_eq!(decoded[0], Some(f1));
+        assert_eq!(decoded[1], Some(f2));
+        assert!(framer.is_empty());
+    }
+
+    #[test]
+    fn rejects_buffer_too_small() {
+        let mut small = [0u8; TELEMETRY_FRAME_LEN - 1];
+        let err = sample_frame()
+            .encode_to_slice(&mut small)
+            .expect_err("small buffer must fail");
+        assert_eq!(
+            err,
+            WireError::BufferTooSmall {
+                required: TELEMETRY_FRAME_LEN,
+                available: TELEMETRY_FRAME_LEN - 1,
+            }
+        );
+    }
+}
