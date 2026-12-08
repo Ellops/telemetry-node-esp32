@@ -29,7 +29,6 @@ embassy-net = { version = "0.9.1", features = [
   "tcp",
   "udp",
 ] }
-embedded-io = "0.7.1"
 embedded-io-async = "0.7.0"
 esp-alloc = { version = "0.11.0", features = ["esp32c3"] }
 esp-backtrace = { version = "0.20.0", features = [
@@ -47,19 +46,6 @@ esp-radio = { version = "1.0.0-beta.1", features = [
   "log-04",
   "unstable",
   "wifi",
-] }
-smoltcp = { version = "0.14.0", default-features = false, features = [
-  "log",
-  "medium-ethernet",
-  "multicast",
-  "proto-dhcpv4",
-  "proto-dns",
-  "proto-ipv4",
-  "socket-dns",
-  "socket-icmp",
-  "socket-raw",
-  "socket-tcp",
-  "socket-udp",
 ] }
 
 critical-section = "1.2.0"
