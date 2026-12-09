@@ -249,19 +249,27 @@ async fn stream_telemetry_session(
                     }
                     FramePayload::Command(cmd) => {
                         let uid = config::device_uid();
-                        let reply_frame = if cmd_guard.verify_and_accept(uid, &cmd, config::command_psk()) {
-                            if cmd.opcode == CommandOpcode::SetRelay && cmd.target == 0 {
-                                led.set_level(if cmd.param_i32 != 0 { Level::High } else { Level::Low });
-                            }
-                            info!(
-                                "Executed signed command {:?}(target={}, val={}, nonce={})",
-                                cmd.opcode, cmd.target, cmd.param_i32, cmd.cmd_nonce
-                            );
-                            Frame::ack(uid, cmd.cmd_nonce, AckStatus::Ok)
-                        } else {
-                            warn!("Rejected command nonce={} (bad HMAC or replay)", cmd.cmd_nonce);
-                            Frame::nack(uid, cmd.cmd_nonce, AckStatus::Malformed)
-                        };
+                        let reply_frame =
+                            if cmd_guard.verify_and_accept(uid, &cmd, config::command_psk()) {
+                                if cmd.opcode == CommandOpcode::SetRelay && cmd.target == 0 {
+                                    led.set_level(if cmd.param_i32 != 0 {
+                                        Level::High
+                                    } else {
+                                        Level::Low
+                                    });
+                                }
+                                info!(
+                                    "Executed signed command {:?}(target={}, val={}, nonce={})",
+                                    cmd.opcode, cmd.target, cmd.param_i32, cmd.cmd_nonce
+                                );
+                                Frame::ack(uid, cmd.cmd_nonce, AckStatus::Ok)
+                            } else {
+                                warn!(
+                                    "Rejected command nonce={} (bad HMAC or replay)",
+                                    cmd.cmd_nonce
+                                );
+                                Frame::nack(uid, cmd.cmd_nonce, AckStatus::Malformed)
+                            };
                         if let Ok(rlen) = reply_frame.encode_to_slice(&mut tx_frame) {
                             let _ = socket.write_all(&tx_frame[..rlen]).await;
                             let _ = socket.flush().await;
