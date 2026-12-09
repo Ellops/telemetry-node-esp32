@@ -19,6 +19,16 @@ pub const WIFI_PASSWORD: &str = match option_env!("TGW_WIFI_PASSWORD") {
     None => "",
 };
 
+const COMMAND_PSK_STR: &str = match option_env!("TGW_COMMAND_PSK") {
+    Some(v) => v,
+    None => "tgw2-dev-psk-change-in-prod-0001",
+};
+
+#[must_use]
+pub const fn command_psk() -> &'static [u8] {
+    COMMAND_PSK_STR.as_bytes()
+}
+
 const GATEWAY_IP_STR: &str = match option_env!("TGW_GATEWAY_IP") {
     Some(v) => v,
     None => "192.168.1.100",

@@ -29,7 +29,7 @@ use esp_radio::wifi::{
 use firmware::{config, sensors::SensorSampler};
 use log::{error, info, warn};
 use static_cell::StaticCell;
-use tgw1_wire::{AckStatus, Frame, FramePayload, StreamFramer};
+use tgw1_wire::{AckStatus, CommandGuard, CommandOpcode, Frame, FramePayload, StreamFramer};
 
 // Application descriptor required by the ESP-IDF second-stage bootloader.
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -125,11 +125,15 @@ async fn wait_for_ipv4(stack: Stack<'_>) {
     }
 }
 
+#[allow(
+    clippy::large_stack_frames,
+    reason = "holds StreamFramer<384> and read scratch buffer"
+)]
 async fn read_gateway_reply(
     socket: &mut TcpSocket<'_>,
-    framer: &mut StreamFramer<64>,
+    framer: &mut StreamFramer<384>,
 ) -> Result<Frame, ()> {
-    let mut rx = [0u8; 64];
+    let mut rx = [0u8; 256];
     loop {
         if let Some(res) = framer.next_frame() {
             return res.map_err(|err| {
@@ -152,7 +156,7 @@ async fn read_gateway_reply(
 
 #[allow(
     clippy::large_stack_frames,
-    reason = "holds TCP socket buffers and TGW1 frame scratch buffers"
+    reason = "holds TCP socket buffers and TGW1/TGW2 frame scratch buffers"
 )]
 async fn stream_telemetry_session(
     stack: Stack<'_>,
@@ -160,8 +164,8 @@ async fn stream_telemetry_session(
     led: &mut Output<'_>,
     sequence: &mut u32,
 ) -> Result<(), ()> {
-    let mut rx_buf = [0u8; 256];
-    let mut tx_buf = [0u8; 256];
+    let mut rx_buf = [0u8; 512];
+    let mut tx_buf = [0u8; 512];
     let mut socket = TcpSocket::new(stack, &mut rx_buf, &mut tx_buf);
     socket.set_timeout(Some(Duration::from_secs(10)));
 
@@ -185,8 +189,9 @@ async fn stream_telemetry_session(
         config::device_uid()
     );
 
-    let mut framer = StreamFramer::<64>::new();
-    let mut tx_frame = [0u8; 64];
+    let mut framer = StreamFramer::<384>::new();
+    let mut cmd_guard = CommandGuard::new();
+    let mut tx_frame = [0u8; 320];
     let interval = Duration::from_secs(config::sample_interval_secs());
     let hb_every = config::heartbeat_every();
 
@@ -223,28 +228,54 @@ async fn stream_telemetry_session(
             return Err(());
         }
 
-        match read_gateway_reply(&mut socket, &mut framer).await {
-            Ok(reply) => match reply.payload {
-                FramePayload::Ack {
-                    acked_seq,
-                    status: AckStatus::Ok,
-                } => {
-                    led.toggle();
-                    info!("[seq={seq}] sent {encoded_len}B -> ACK(seq={acked_seq}, Ok)");
+        loop {
+            match read_gateway_reply(&mut socket, &mut framer).await {
+                Ok(reply) => match reply.payload {
+                    FramePayload::Ack {
+                        acked_seq,
+                        status: AckStatus::Ok,
+                    } => {
+                        led.toggle();
+                        info!("[seq={seq}] sent {encoded_len}B -> ACK(seq={acked_seq}, Ok)");
+                        break;
+                    }
+                    FramePayload::Ack { acked_seq, status } => {
+                        warn!("[seq={seq}] ACK(seq={acked_seq}, status={status:?})");
+                        break;
+                    }
+                    FramePayload::Nack { acked_seq, status } => {
+                        warn!("[seq={seq}] NACK(seq={acked_seq}, status={status:?})");
+                        break;
+                    }
+                    FramePayload::Command(cmd) => {
+                        let uid = config::device_uid();
+                        let reply_frame = if cmd_guard.verify_and_accept(uid, &cmd, config::command_psk()) {
+                            if cmd.opcode == CommandOpcode::SetRelay && cmd.target == 0 {
+                                led.set_level(if cmd.param_i32 != 0 { Level::High } else { Level::Low });
+                            }
+                            info!(
+                                "Executed signed command {:?}(target={}, val={}, nonce={})",
+                                cmd.opcode, cmd.target, cmd.param_i32, cmd.cmd_nonce
+                            );
+                            Frame::ack(uid, cmd.cmd_nonce, AckStatus::Ok)
+                        } else {
+                            warn!("Rejected command nonce={} (bad HMAC or replay)", cmd.cmd_nonce);
+                            Frame::nack(uid, cmd.cmd_nonce, AckStatus::Malformed)
+                        };
+                        if let Ok(rlen) = reply_frame.encode_to_slice(&mut tx_frame) {
+                            let _ = socket.write_all(&tx_frame[..rlen]).await;
+                            let _ = socket.flush().await;
+                        }
+                    }
+                    other => {
+                        warn!("[seq={seq}] unexpected reply payload: {other:?}");
+                        break;
+                    }
+                },
+                Err(()) => {
+                    socket.close();
+                    return Err(());
                 }
-                FramePayload::Ack { acked_seq, status } => {
-                    warn!("[seq={seq}] ACK(seq={acked_seq}, status={status:?})");
-                }
-                FramePayload::Nack { acked_seq, status } => {
-                    warn!("[seq={seq}] NACK(seq={acked_seq}, status={status:?})");
-                }
-                other => {
-                    warn!("[seq={seq}] unexpected reply payload: {other:?}");
-                }
-            },
-            Err(()) => {
-                socket.close();
-                return Err(());
             }
         }
 
