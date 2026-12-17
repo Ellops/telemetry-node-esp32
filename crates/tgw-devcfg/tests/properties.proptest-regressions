@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e1b843816ad487db467340dae693c7178508a31043890c7000f5868f48334ac7 # shrinks to input = Input { device_uid: 1, wifi_ssid: "¡", wifi_password: "", gateway_ip: [0, 0, 0, 1], gateway_port: 1, command_key: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1], sample_interval_secs: 1, heartbeat_every: 0 }, edits = [(25, 1)]

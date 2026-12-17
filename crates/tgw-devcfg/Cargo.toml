@@ -6,3 +6,6 @@ license = "MIT"
 description = "Zero-allocation #![no_std] codec for the per-device TGW node config record stored in the tgwcfg flash partition"
 
 [dependencies]
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
