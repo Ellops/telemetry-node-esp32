@@ -1,0 +1,8 @@
+[package]
+name = "tgw-devcfg"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Zero-allocation #![no_std] codec for the per-device TGW node config record stored in the tgwcfg flash partition"
+
+[dependencies]

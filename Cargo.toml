@@ -1,4 +1,4 @@
 [workspace]
 resolver = "2"
-members = ["crates/tgw1-wire", "crates/node-sim"]
+members = ["crates/tgw1-wire", "crates/tgw-devcfg", "crates/node-sim"]
 exclude = ["firmware"]
