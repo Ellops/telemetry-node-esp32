@@ -28,6 +28,7 @@ flowchart LR
 | Component | Target | Purpose |
 | :--- | :--- | :--- |
 | [`crates/tgw1-wire`](crates/tgw1-wire/src/lib.rs) | Any (`#![no_std]`, zero deps, `#![forbid(unsafe_code)]`) | Shared `TGW1` v1 encoder/decoder, compile-time **CRC-16/CCITT-FALSE** table, and zero-alloc `StreamFramer<N>` resync decoder |
+| [`crates/tgw-devcfg`](crates/tgw-devcfg/src/lib.rs) | Any (`#![no_std]`, zero deps, `#![forbid(unsafe_code)]`) | Per-device config record for the `tgwcfg` partition: UID, Wi-Fi, gateway and a random command key, sealed with **CRC-32**; refuses the development key and redacts secrets in `Debug` output |
 | [`crates/node-sim`](crates/node-sim/src/main.rs) | Host (`std`) | CLI TCP node simulator for stress-testing and verifying live interop against `telemetry-gateway:9000` |
 | [`firmware`](firmware/src/bin/main.rs) | ESP32-C3 (`riscv32imc-unknown-none-elf`) | Async `esp-hal` + `esp-rtos` (`embassy`) + `esp-radio` Wi-Fi STA + `embassy-net` TCP client + GPIO8 ACK LED indicator |
 
