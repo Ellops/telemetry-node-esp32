@@ -12,6 +12,7 @@ flowchart LR
         SENS["SensorSampler\n(temp, current, vib, batt, rssi)"] -->|"Stack [u8; 64]"| WIRE["tgw1-wire\n(TGW1 + CRC-16)"]
         WIRE -->|"embassy-net TcpSocket"| WIFI["esp-radio Wi-Fi STA\n(DHCPv4)"]
         WIRE -->|"StreamFramer<64>"| LED["GPIO8 Status LED\n(Toggle on ACK Ok)"]
+        WIRE -->|"OtaOffer / OtaChunk"| OTA["ota.rs\n(Ed25519 + SHA-256,\nA/B slots + trial boot)"]
     end
 
     SIM["node-sim (Host Rust CLI)\nTCP Client + StreamFramer"] -->|"TGW1 Binary :9000"| GW["telemetry-gateway\n(Loco.rs + Tokio FrameCodec)"]
@@ -42,7 +43,8 @@ All multi-byte fields are **big-endian (network byte order)** with **CRC-16/CCIT
 
 ### Scope & Extensibility
 - **Fixed v1 Telemetry & Monitor-Only Scope:** In `v1`, `MSG_TYPE_TELEMETRY (0x01)` carries the fixed 16-byte sensor struct and the gateway responds strictly with `ACK`/`NACK` (no downlink actuation commands).
-- **Forward Compatibility:** Header `msg_type` values `0x05..=0xFF` and variable `payload_len <= 1024` are already supported by the framing envelope, leaving clean room for future **TLV dynamic sensor channels** or **downlink command frames**.
+- **Forward Compatibility:** Header `msg_type` values `0x05..=0xFF` and variable `payload_len <= 1024` are supported by the framing envelope; `0x05..=0x09` now carry TLV channels, signed downlink commands and OTA frames.
+- **Signed A/B OTA:** the firmware installs Ed25519-signed images relayed by `telemetry-gateway` (see [OTA updates](#4-signed-ab-ota-updates-through-telemetry-gateway)).
 
 ---
 
@@ -88,7 +90,25 @@ cargo run --release
 ```
 *(On Windows PowerShell, set overrides with `$env:TGW_WIFI_SSID = "..."` before running `cargo build --release`.)*
 
-### 4. Wokwi Simulation
+### 4. Signed A/B OTA Updates (through `telemetry-gateway`)
+`firmware/partitions.csv` gives the 4 MB flash two app slots (`ota_0`, `ota_1`) and a small `tgwstate` partition for the trial-boot marker; `cargo run --release` flashes with it. Two more build-time settings:
+```bash
+export TGW_FW_VERSION="2"            # anti-rollback version of this build (default 1)
+export TGW_OTA_PUBKEY="<64-hex>"     # Ed25519 verifying key from `tgw-ota-cli keygen`; OTA stays off without it
+```
+Publish an update from the machine that holds the signing key:
+```bash
+espflash save-image --chip esp32c3 target/riscv32imc-unknown-none-elf/release/firmware fw-v2.bin
+cargo run -p tgw-ota-cli -- sign --key <signing-key-hex> --version 2 --hw-rev 1 --image fw-v2.bin --out fw-v2.tgwpkg
+curl -X POST http://localhost:5150/api/devices/<pid>/ota -H "Authorization: Bearer $TOKEN" \
+     -H "Content-Type: application/octet-stream" --data-binary @fw-v2.tgwpkg
+curl http://localhost:5150/api/devices/<pid>/ota -H "Authorization: Bearer $TOKEN"   # device-reported progress
+```
+The device checks the signature, hardware revision, that the version is newer than the running one, and the SHA-256 of the streamed image. It writes the inactive slot, reboots into it as a trial, and confirms the image on its first telemetry `ACK`. If the trial image can't reach the gateway within 120 s, or resets during the trial, the device boots the previous slot again.
+
+Tested on an ESP32-C3 SuperMini: a wrong signing key, a corrupted image, a good update, a downgrade, and an image that can't reach the gateway (rolled back on its own).
+
+### 5. Wokwi Simulation
 [`firmware/wokwi.toml`](firmware/wokwi.toml) and [`firmware/diagram.json`](firmware/diagram.json) are preconfigured for **`board-esp32-c3-devkitm-1`** with an indicator LED on **`GPIO8`** and default `Wokwi-GUEST` open Wi-Fi. Build `cargo build --release` in `firmware/` and start the Wokwi simulator in VS Code (or `wokwi-cli`).
 
 ---

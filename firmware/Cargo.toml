@@ -51,6 +51,14 @@ esp-radio = { version = "1.0.0-beta.1", features = [
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
 tgw1-wire        = { path = "../crates/tgw1-wire" }
+# Real A/B OTA: verification core and wire types from the sibling tgw-control-ota repo.
+# TODO before pushing: switch these path dependencies to a pinned git revision.
+# Pinned to the tgw-control-ota commit the OTA path was tested against on hardware.
+tgw-ota-core     = { git = "https://github.com/Ellops/tgw-control-ota", rev = "6e3507f2ab198fbdd94146285c4f95945be70383" }
+tgw2-proto       = { git = "https://github.com/Ellops/tgw-control-ota", rev = "6e3507f2ab198fbdd94146285c4f95945be70383" }
+ed25519-dalek    = { version = "2", default-features = false }
+esp-storage      = { version = "0.10.0", features = ["esp32c3", "embedded-storage"] }
+embedded-storage = "0.3.2"
 
 
 # For fine tuning these settings, please refer to https://doc.rust-lang.org/cargo/reference/profiles.html

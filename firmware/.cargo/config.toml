@@ -2,7 +2,8 @@
 include = ["esp-config.toml"]
 
 [target.riscv32imc-unknown-none-elf]
-runner = "espflash flash --monitor --chip esp32c3"
+# The A/B OTA partition table; erasing otadata makes the board boot the image just flashed.
+runner = "espflash flash --monitor --chip esp32c3 --partition-table partitions.csv --erase-parts otadata"
 
 [build]
 rustflags = [

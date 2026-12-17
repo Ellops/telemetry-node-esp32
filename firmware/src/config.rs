@@ -49,6 +49,17 @@ const SAMPLE_INTERVAL_SECS_STR: &str = match option_env!("TGW_SAMPLE_INTERVAL_SE
     None => "5",
 };
 
+const FW_VERSION_STR: &str = match option_env!("TGW_FW_VERSION") {
+    Some(v) => v,
+    None => "1",
+};
+
+/// Hex Ed25519 verifying key that OTA offers must be signed with (64 hex chars).
+const OTA_PUBKEY_STR: &str = match option_env!("TGW_OTA_PUBKEY") {
+    Some(v) => v,
+    None => "",
+};
+
 const HEARTBEAT_EVERY_STR: &str = match option_env!("TGW_HEARTBEAT_EVERY") {
     Some(v) => v,
     None => "6",
@@ -92,6 +103,48 @@ pub const fn heartbeat_every() -> u32 {
         Some(n) => n as u32,
         None => 6,
     }
+}
+
+/// Firmware version code used for OTA anti-rollback (`TGW_FW_VERSION`, default 1).
+#[must_use]
+pub const fn fw_version() -> u32 {
+    match parse_u32_hex_or_dec(FW_VERSION_STR) {
+        Some(v) if v > 0 => v,
+        _ => 1,
+    }
+}
+
+/// OTA verifying key from `TGW_OTA_PUBKEY`, or `None` if unset or malformed (OTA disabled).
+#[must_use]
+pub const fn ota_pubkey() -> Option<[u8; 32]> {
+    parse_hex32(OTA_PUBKEY_STR)
+}
+
+/// Parses exactly 64 hex characters into 32 bytes at compile time.
+#[must_use]
+pub const fn parse_hex32(s: &str) -> Option<[u8; 32]> {
+    const fn nibble(c: u8) -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    }
+    let b = s.as_bytes();
+    if b.len() != 64 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        let (Some(hi), Some(lo)) = (nibble(b[2 * i]), nibble(b[2 * i + 1])) else {
+            return None;
+        };
+        out[i] = (hi << 4) | lo;
+        i += 1;
+    }
+    Some(out)
 }
 
 /// Parses a dotted-quad IPv4 address without heap allocation.
