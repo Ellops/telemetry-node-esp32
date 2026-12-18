@@ -2,4 +2,5 @@
 
 pub mod config;
 pub mod ota;
+pub mod partition;
 pub mod sensors;

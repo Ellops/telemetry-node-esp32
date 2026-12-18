@@ -15,15 +15,16 @@ use embedded_storage::{ReadStorage, nor_flash::NorFlash};
 use esp_bootloader_esp_idf::{
     ota::OtaImageState,
     ota_updater::OtaUpdater,
-    partitions::{
-        self, AppPartitionSubType, DataPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionType,
-    },
+    partitions::{self, AppPartitionSubType, PARTITION_TABLE_MAX_LEN, PartitionType},
 };
 use esp_storage::FlashStorage;
 use log::{info, warn};
 use tgw_ota_core::{FlashError, FlashStorage as OtaFlash, Slot};
 
+use crate::partition::{self, Region};
+
 const SECTOR: u32 = 4096;
+const STATE_PARTITION: &str = "tgwstate";
 const MARK_CLEAR: u32 = u32::MAX;
 const MARK_ARMED: u32 = 0x5447_4152;
 const MARK_BOOTED: u32 = 0x5447_4254;
@@ -48,12 +49,6 @@ pub enum OtaDeviceError {
     MissingPartition(&'static str),
     Flash,
     Otadata,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Region {
-    offset: u32,
-    size: u32,
 }
 
 /// Flash layout and boot state, read from the partition table and otadata at boot.
@@ -108,10 +103,9 @@ impl OtaDevice {
                     find(PartitionType::App(AppPartitionSubType::Ota0), "ota_0")?,
                     find(PartitionType::App(AppPartitionSubType::Ota1), "ota_1")?,
                 ],
-                find(
-                    PartitionType::Data(DataPartitionSubType::Undefined),
-                    "tgwstate",
-                )?,
+                // tgwcfg shares tgwstate's data/undefined subtype: look it up by label.
+                partition::find_labeled(&pt, STATE_PARTITION)
+                    .ok_or(OtaDeviceError::MissingPartition(STATE_PARTITION))?,
             )
         };
 
