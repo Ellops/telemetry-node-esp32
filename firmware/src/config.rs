@@ -1,5 +1,10 @@
 //! Compile-time node configuration with `#![no_std]` zero-allocation parsers.
 //!
+//! A provisioned board takes its UID, Wi-Fi, gateway, timing and command key from the record in
+//! its `tgwcfg` partition (see [`crate::node_config`]); these values are the fallback for boards
+//! that were never provisioned, such as Wokwi runs and development boards. `TGW_FW_VERSION` and
+//! `TGW_OTA_PUBKEY` always come from here.
+//!
 //! Override any setting at build time via environment variables:
 //! - `TGW_WIFI_SSID` (default: `"Wokwi-GUEST"`)
 //! - `TGW_WIFI_PASSWORD` (default: `""`)

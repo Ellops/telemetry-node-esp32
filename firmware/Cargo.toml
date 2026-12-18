@@ -51,6 +51,7 @@ esp-radio = { version = "1.0.0-beta.1", features = [
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
 tgw1-wire        = { path = "../crates/tgw1-wire" }
+tgw-devcfg       = { path = "../crates/tgw-devcfg" }
 # Real A/B OTA: verification core and wire types from the sibling tgw-control-ota repo.
 # TODO before pushing: switch these path dependencies to a pinned git revision.
 # Pinned to the tgw-control-ota commit the OTA path was tested against on hardware.

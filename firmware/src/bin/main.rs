@@ -30,6 +30,7 @@ use esp_radio::wifi::{
 use esp_storage::FlashStorage;
 use firmware::{
     config,
+    node_config::NodeConfig,
     ota::{self, BootMode, OtaDevice},
     sensors::SensorSampler,
 };
@@ -47,6 +48,7 @@ esp_bootloader_esp_idf::esp_app_desc!();
 static STACK_RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
 static LAST_RSSI_DBM: Mutex<Cell<Option<i16>>> = Mutex::new(Cell::new(None));
 static FLASH: StaticCell<RefCell<FlashStorage<'static>>> = StaticCell::new();
+static NODE: StaticCell<NodeConfig> = StaticCell::new();
 static TRIAL_CONFIRMED: AtomicBool = AtomicBool::new(false);
 
 /// Reply reassembly buffer: room for the largest `TGW1` frame (23 + 1024 + 2 bytes) plus one
@@ -131,15 +133,11 @@ async fn send_frame(socket: &mut TcpSocket<'_>, buf: &mut [u8], frame: &Frame) -
 async fn send_ota_status(
     socket: &mut TcpSocket<'_>,
     buf: &mut [u8],
+    uid: u32,
     seq: u32,
     status: OtaStatusPayload,
 ) -> Result<(), ()> {
-    let frame = Frame::ota_status(
-        config::device_uid(),
-        seq,
-        Instant::now().as_millis(),
-        status,
-    );
+    let frame = Frame::ota_status(uid, seq, Instant::now().as_millis(), status);
     send_frame(socket, buf, &frame).await
 }
 
@@ -158,23 +156,23 @@ fn last_rssi() -> Option<i16> {
     reason = "holds Wi-Fi station config and async connection state"
 )]
 #[embassy_executor::task]
-async fn wifi_connection_task(mut controller: WifiController<'static>) {
-    let auth = if config::WIFI_PASSWORD.is_empty() {
+async fn wifi_connection_task(mut controller: WifiController<'static>, node: &'static NodeConfig) {
+    let auth = if node.wifi_password().is_empty() {
         AuthenticationMethodConfig::Open
     } else {
         AuthenticationMethodConfig::Wpa2Personal(
-            config::WIFI_PASSWORD
+            node.wifi_password()
                 .try_into()
-                .expect("TGW_WIFI_PASSWORD must be <= 64 bytes"),
+                .expect("Wi-Fi password must be <= 64 bytes"),
         )
     };
 
     let station_cfg = WifiConfig::Station(
         StationConfig::default()
             .with_ssid(
-                config::WIFI_SSID
+                node.wifi_ssid()
                     .try_into()
-                    .expect("TGW_WIFI_SSID must be <= 32 bytes"),
+                    .expect("Wi-Fi SSID must be <= 32 bytes"),
             )
             .with_authentication(auth),
     );
@@ -267,6 +265,7 @@ async fn read_gateway_reply(
 )]
 async fn stream_telemetry_session(
     stack: Stack<'_>,
+    node: &NodeConfig,
     sampler: &mut SensorSampler,
     led: &mut Output<'_>,
     sequence: &mut u32,
@@ -277,8 +276,9 @@ async fn stream_telemetry_session(
     let mut socket = TcpSocket::new(stack, &mut rx_buf, &mut tx_buf);
     socket.set_timeout(Some(Duration::from_secs(10)));
 
-    let gw_ip = config::gateway_ip();
-    let gw_port = config::gateway_port();
+    let uid = node.device_uid();
+    let gw_ip = node.gateway_ip();
+    let gw_port = node.gateway_port();
     let remote = (
         Ipv4Address::new(gw_ip[0], gw_ip[1], gw_ip[2], gw_ip[3]),
         gw_port,
@@ -292,16 +292,13 @@ async fn stream_telemetry_session(
         warn!("TCP connect failed: {err:?}");
         return Err(());
     }
-    info!(
-        "Connected to telemetry-gateway (device_uid=0x{:08X})",
-        config::device_uid()
-    );
+    info!("Connected to telemetry-gateway (device_uid=0x{uid:08X})");
 
     let mut framer = StreamFramer::<FRAMER_CAPACITY>::new();
     let mut cmd_guard = CommandGuard::new();
     let mut tx_frame = [0u8; 320];
-    let interval = Duration::from_secs(config::sample_interval_secs());
-    let hb_every = config::heartbeat_every();
+    let interval = Duration::from_secs(node.sample_interval_secs());
+    let hb_every = node.heartbeat_every();
     let mut ota_active = false;
 
     loop {
@@ -311,10 +308,10 @@ async fn stream_telemetry_session(
 
         let frame = if is_heartbeat {
             let uptime_secs = u32::try_from(uptime_ms / 1000).unwrap_or(u32::MAX);
-            Frame::heartbeat(config::device_uid(), seq, uptime_ms, uptime_secs)
+            Frame::heartbeat(uid, seq, uptime_ms, uptime_secs)
         } else {
             let (sample, flags) = sampler.sample(last_rssi());
-            Frame::telemetry(config::device_uid(), seq, uptime_ms, flags, sample)
+            Frame::telemetry(uid, seq, uptime_ms, flags, sample)
         };
 
         let encoded_len = match frame.encode_to_slice(&mut tx_frame) {
@@ -370,8 +367,14 @@ async fn stream_telemetry_session(
                                         error_code: OtaErrorCode::None,
                                         bytes_received: 0,
                                     };
-                                    send_ota_status(&mut socket, &mut tx_frame, seq, confirmed)
-                                        .await?;
+                                    send_ota_status(
+                                        &mut socket,
+                                        &mut tx_frame,
+                                        uid,
+                                        seq,
+                                        confirmed,
+                                    )
+                                    .await?;
                                 }
                                 Err(err) => warn!("Failed to confirm trial firmware: {err:?}"),
                             }
@@ -397,7 +400,7 @@ async fn stream_telemetry_session(
                         if let Some(rt) = ota_rt.as_mut() {
                             rt.chunks = 0;
                         }
-                        send_ota_status(&mut socket, &mut tx_frame, seq, status).await?;
+                        send_ota_status(&mut socket, &mut tx_frame, uid, seq, status).await?;
                     }
                     FramePayload::OtaChunk(chunk) => {
                         let Some(rt) = ota_rt.as_mut() else { continue };
@@ -410,7 +413,7 @@ async fn stream_telemetry_session(
                         match status.state {
                             OtaState::Downloading => {
                                 if rt.chunks % OTA_STATUS_EVERY_CHUNKS == 0 {
-                                    send_ota_status(&mut socket, &mut tx_frame, seq, status)
+                                    send_ota_status(&mut socket, &mut tx_frame, uid, seq, status)
                                         .await?;
                                 }
                             }
@@ -419,7 +422,8 @@ async fn stream_telemetry_session(
                                     "OTA image verified ({} bytes, signature and SHA-256 OK)",
                                     status.bytes_received
                                 );
-                                send_ota_status(&mut socket, &mut tx_frame, seq, status).await?;
+                                send_ota_status(&mut socket, &mut tx_frame, uid, seq, status)
+                                    .await?;
                                 let written = rt.device.active_slot().other();
                                 let _ = manager.reboot_into_trial();
                                 socket.close();
@@ -435,7 +439,8 @@ async fn stream_telemetry_session(
                                     status.state, status.error_code, status.bytes_received
                                 );
                                 ota_active = false;
-                                send_ota_status(&mut socket, &mut tx_frame, seq, status).await?;
+                                send_ota_status(&mut socket, &mut tx_frame, uid, seq, status)
+                                    .await?;
                             }
                         }
                     }
@@ -448,9 +453,8 @@ async fn stream_telemetry_session(
                         break;
                     }
                     FramePayload::Command(cmd) => {
-                        let uid = config::device_uid();
                         let reply_frame =
-                            if cmd_guard.verify_and_accept(uid, &cmd, config::command_psk()) {
+                            if cmd_guard.verify_and_accept(uid, &cmd, node.command_key()) {
                                 if cmd.opcode == CommandOpcode::SetRelay && cmd.target == 0 {
                                     led.set_level(if cmd.param_i32 != 0 {
                                         Level::High
@@ -508,6 +512,7 @@ async fn main(spawner: Spawner) -> ! {
     esp_rtos::start(timg0.timer0, peripherals.FROM_CPU_INTR0);
 
     let flash = FLASH.init(RefCell::new(FlashStorage::new(peripherals.FLASH)));
+    let node: &'static NodeConfig = NODE.init(NodeConfig::load(flash));
     let mut ota_rt = init_ota(flash);
     if ota_rt
         .as_ref()
@@ -531,7 +536,7 @@ async fn main(spawner: Spawner) -> ! {
         net_seed,
     );
 
-    spawner.spawn(wifi_connection_task(wifi_controller).expect("spawn wifi_connection_task"));
+    spawner.spawn(wifi_connection_task(wifi_controller, node).expect("spawn wifi_connection_task"));
     spawner.spawn(net_task(runner).expect("spawn net_task"));
 
     wait_for_ipv4(stack).await;
@@ -547,6 +552,7 @@ async fn main(spawner: Spawner) -> ! {
 
         if stream_telemetry_session(
             stack,
+            node,
             &mut sampler,
             &mut status_led,
             &mut sequence,
