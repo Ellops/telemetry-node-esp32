@@ -9,6 +9,9 @@ An **Embedded Rust `#![no_std]` IoT telemetry node** for the **ESP32-C3** (`risc
 ```mermaid
 flowchart LR
     subgraph ESP32["ESP32-C3 Firmware (#![no_std] + Embassy)"]
+        CFG["tgwcfg partition\n(tgw-devcfg record:\nUID, Wi-Fi, gateway, key)"] -->|"read at boot"| WIFI
+        IMU["sensor_task (tgw-sensors)\nGY-91 / MPU6050 + BMP280\nI2C GPIO6/GPIO7, 50 Hz"] -->|"peak g, temp"| SENS
+        IMU -->|"TGW:TEL JSON, 5 Hz"| LOG["USB serial log\n(desktop monitor)"]
         SENS["SensorSampler\n(temp, current, vib, batt, rssi)"] -->|"Stack [u8; 64]"| WIRE["tgw1-wire\n(TGW1 + CRC-16)"]
         WIRE -->|"embassy-net TcpSocket"| WIFI["esp-radio Wi-Fi STA\n(DHCPv4)"]
         WIRE -->|"StreamFramer<64>"| LED["GPIO8 Status LED\n(Toggle on ACK Ok)"]
@@ -29,8 +32,9 @@ flowchart LR
 | :--- | :--- | :--- |
 | [`crates/tgw1-wire`](crates/tgw1-wire/src/lib.rs) | Any (`#![no_std]`, zero deps, `#![forbid(unsafe_code)]`) | Shared `TGW1` v1 encoder/decoder, compile-time **CRC-16/CCITT-FALSE** table, and zero-alloc `StreamFramer<N>` resync decoder |
 | [`crates/tgw-devcfg`](crates/tgw-devcfg/src/lib.rs) | Any (`#![no_std]`, zero deps, `#![forbid(unsafe_code)]`) | Per-device config record for the `tgwcfg` partition: UID, Wi-Fi, gateway and a random command key, sealed with **CRC-32**; refuses the development key and redacts secrets in `Debug` output |
+| [`crates/tgw-sensors`](crates/tgw-sensors/src/lib.rs) | Any (`#![no_std]`, `embedded-hal-async`, `#![forbid(unsafe_code)]`) | Async I2C drivers for the **MPU-6050/6500/9250** and **BMP280/BME280** (the GY-91 pair), gravity-removing tap detection, and the `TGW:TEL` monitor line; tested on the host with a fake register bus and the BMP280 datasheet example |
 | [`crates/node-sim`](crates/node-sim/src/main.rs) | Host (`std`) | CLI TCP node simulator for stress-testing and verifying live interop against `telemetry-gateway:9000` |
-| [`firmware`](firmware/src/bin/main.rs) | ESP32-C3 (`riscv32imc-unknown-none-elf`) | Async `esp-hal` + `esp-rtos` (`embassy`) + `esp-radio` Wi-Fi STA + `embassy-net` TCP client + GPIO8 ACK LED indicator |
+| [`firmware`](firmware/src/bin/main.rs) | ESP32-C3 (`riscv32imc-unknown-none-elf`) | Async `esp-hal` + `esp-rtos` (`embassy`) + `esp-radio` Wi-Fi STA + `embassy-net` TCP client + GPIO8 ACK LED indicator; reads its settings from the `tgwcfg` record and real sensors over I2C |
 
 ---
 
@@ -45,7 +49,7 @@ All multi-byte fields are **big-endian (network byte order)** with **CRC-16/CCIT
 ### Scope & Extensibility
 - **Fixed v1 Telemetry & Monitor-Only Scope:** In `v1`, `MSG_TYPE_TELEMETRY (0x01)` carries the fixed 16-byte sensor struct and the gateway responds strictly with `ACK`/`NACK` (no downlink actuation commands).
 - **Forward Compatibility:** Header `msg_type` values `0x05..=0xFF` and variable `payload_len <= 1024` are supported by the framing envelope; `0x05..=0x09` now carry TLV channels, signed downlink commands and OTA frames.
-- **Signed A/B OTA:** the firmware installs Ed25519-signed images relayed by `telemetry-gateway` (see [OTA updates](#4-signed-ab-ota-updates-through-telemetry-gateway)).
+- **Signed A/B OTA:** the firmware installs Ed25519-signed images relayed by `telemetry-gateway` (see [OTA updates](#5-signed-ab-ota-updates-through-telemetry-gateway)).
 
 ---
 
@@ -91,7 +95,35 @@ cargo run --release
 ```
 *(On Windows PowerShell, set overrides with `$env:TGW_WIFI_SSID = "..."` before running `cargo build --release`.)*
 
-### 4. Signed A/B OTA Updates (through `telemetry-gateway`)
+**Per-device settings.** A provisioned board ignores the `TGW_*` values above: it reads its UID, Wi-Fi network, gateway, timing and a random command key from the [`tgw-devcfg`](crates/tgw-devcfg/src/lib.rs) record in its `tgwcfg` partition, which a provisioning tool writes over USB. The `TGW_*` values are the fallback for boards that were never provisioned (Wokwi, development boards), and the boot log says which source it used. The log never shows the Wi-Fi name, the password or the key.
+
+A build made with `TGW_WIFI_PASSWORD` set carries that password inside the image, so don't share or publish it. Provisioned boards don't need it.
+
+Boards flashed before `tgwcfg` existed need one flash that also clears the new partition. Later flashes keep it, and the board's settings with it:
+```bash
+espflash flash --chip esp32c3 --partition-table partitions.csv --erase-parts otadata,tgwcfg \
+    --monitor target/riscv32imc-unknown-none-elf/release/firmware
+```
+
+### 4. Sensors (Optional)
+Without sensors the node sends simulated readings. With a **GY-91** (MPU-9250 or MPU-6500 plus BMP280), a plain **MPU6050** breakout or a **BMP280/BME280**, vibration, temperature and pressure are real. Current and battery stay simulated.
+
+| ESP32-C3 SuperMini | Sensor board |
+| :--- | :--- |
+| `3V3` | `3V3` (GY-91) or `VCC` |
+| `GND` | `GND` |
+| `GPIO6` | `SDA` |
+| `GPIO7` | `SCL` |
+
+Leave the GY-91's `SDO/SAO`, `NCS` and `CSB` pins unconnected. The firmware tries both I2C addresses of each chip and logs which part it found. Don't use the Arduino defaults (GPIO8/GPIO9): on the SuperMini those are the status LED and the BOOT button.
+
+The accelerometer is read 50 times a second. Each gateway frame carries the peak vibration since the previous frame, so a tap on the desk between two 5 s frames still shows up. Every 200 ms the node also prints one JSON line for a desktop monitor, with `null` for anything it doesn't measure:
+```text
+TGW:TEL {"v":1,"uid":"0x32000001","n":42,"up_ms":8400,"imu":"MPU-6500","vib_peak_g":0.0123,"vib_rms_g":0.0040,"temp_src":"BMP280","temp_c":27.31,"press_hpa":1008.21}
+```
+The keys are documented in [`report.rs`](crates/tgw-sensors/src/report.rs).
+
+### 5. Signed A/B OTA Updates (through `telemetry-gateway`)
 `firmware/partitions.csv` gives the 4 MB flash two app slots (`ota_0`, `ota_1`) and a small `tgwstate` partition for the trial-boot marker; `cargo run --release` flashes with it. Two more build-time settings:
 ```bash
 export TGW_FW_VERSION="2"            # anti-rollback version of this build (default 1)
@@ -109,8 +141,8 @@ The device checks the signature, hardware revision, that the version is newer th
 
 Tested on an ESP32-C3 SuperMini: a wrong signing key, a corrupted image, a good update, a downgrade, and an image that can't reach the gateway (rolled back on its own).
 
-### 5. Wokwi Simulation
-[`firmware/wokwi.toml`](firmware/wokwi.toml) and [`firmware/diagram.json`](firmware/diagram.json) are preconfigured for **`board-esp32-c3-devkitm-1`** with an indicator LED on **`GPIO8`** and default `Wokwi-GUEST` open Wi-Fi. Build `cargo build --release` in `firmware/` and start the Wokwi simulator in VS Code (or `wokwi-cli`).
+### 6. Wokwi Simulation
+[`firmware/wokwi.toml`](firmware/wokwi.toml) and [`firmware/diagram.json`](firmware/diagram.json) are preconfigured for **`board-esp32-c3-devkitm-1`** with an indicator LED on **`GPIO8`** and default `Wokwi-GUEST` open Wi-Fi. No sensors are attached there, so frames carry simulated readings. Build `cargo build --release` in `firmware/` and start the Wokwi simulator in VS Code (or `wokwi-cli`).
 
 ---
 
