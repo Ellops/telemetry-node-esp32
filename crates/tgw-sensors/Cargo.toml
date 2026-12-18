@@ -1,0 +1,9 @@
+[package]
+name = "tgw-sensors"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "#![no_std] async I2C drivers (MPU-6050/6500/9250, BMP280/BME280) for TGW nodes"
+
+[dependencies]
+embedded-hal-async = "1.0"
