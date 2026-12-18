@@ -7,12 +7,17 @@
 //! - [`mpu`]: InvenSense MPU-6050, MPU-6500, MPU-9250 and MPU-9255 accelerometers. GY-91 boards
 //!   sold as "MPU-9250" often carry an MPU-6500; both work, since only the accelerometer is used.
 //! - [`bmp280`]: Bosch BMP280 and BME280 temperature and pressure (BME280 humidity is not read).
+//! - [`vibration`]: splits gravity from motion and keeps peak and RMS figures over a window, so a
+//!   tap between two telemetry frames still shows up in the next one.
+//! - [`report`]: the one-line JSON report the firmware prints for the desktop monitor.
 //!
 //! The drivers do not own the bus. Every call borrows it, so one task can drive both chips of a
 //! GY-91 over the same I2C peripheral without a bus-sharing layer.
 
 pub mod bmp280;
 pub mod mpu;
+pub mod report;
+pub mod vibration;
 
 use embedded_hal_async::i2c::I2c;
 
