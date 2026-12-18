@@ -21,7 +21,9 @@ use esp_backtrace as _;
 use esp_hal::{
     clock::CpuClock,
     gpio::{Level, Output, OutputConfig},
+    i2c::master::{Config as I2cConfig, I2c},
     rng::Rng,
+    time::Rate,
     timer::timg::TimerGroup,
 };
 use esp_radio::wifi::{
@@ -32,7 +34,7 @@ use firmware::{
     config,
     node_config::NodeConfig,
     ota::{self, BootMode, OtaDevice},
-    sensors::SensorSampler,
+    sensors::{self, SensorSampler},
 };
 use log::{error, info, warn};
 use static_cell::StaticCell;
@@ -521,6 +523,21 @@ async fn main(spawner: Spawner) -> ! {
         spawner.spawn(trial_watchdog().expect("spawn trial_watchdog"));
     }
     let mut status_led = Output::new(peripherals.GPIO8, Level::Low, OutputConfig::default());
+
+    // 100 kHz is plenty for 50 Hz polling and tolerates long jumper wires.
+    match I2c::new(
+        peripherals.I2C0,
+        I2cConfig::default().with_frequency(Rate::from_khz(100)),
+    ) {
+        Ok(i2c) => {
+            let i2c = i2c
+                .with_sda(peripherals.GPIO6)
+                .with_scl(peripherals.GPIO7)
+                .into_async();
+            spawner.spawn(sensors::sensor_task(i2c, node.device_uid()).expect("spawn sensor_task"));
+        }
+        Err(err) => warn!("I2C setup failed ({err:?}): frames carry simulated values"),
+    }
 
     let wifi_controller = WifiController::new(peripherals.WIFI, Default::default())
         .expect("Failed to initialize Wi-Fi controller");
