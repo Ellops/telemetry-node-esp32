@@ -185,7 +185,8 @@ async fn wifi_connection_task(mut controller: WifiController<'static>) {
     }
 
     loop {
-        info!("Connecting to Wi-Fi SSID '{}'...", config::WIFI_SSID);
+        // The network name stays out of the log: logs get pasted into issues and shown in tools.
+        info!("Connecting to Wi-Fi...");
         match controller.connect_async().await {
             Ok(connected) => {
                 let rssi = controller.rssi().ok().and_then(|v| i16::try_from(v).ok());
